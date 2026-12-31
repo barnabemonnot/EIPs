@@ -1,8 +1,8 @@
 ---
 eip: TBD
 title: Seed-Proof Recovery for 0x00 Validators
-description: Lets holders of a validator's EIP-2333 seed set an execution address for a validator locked at Izar, using a hash-based zero-knowledge proof against a pre-Izar commitment
-author: Barnabé Monnot (TBD)
+description: Let ERC-2333 seed holders set an execution address for 0x00 validators locked at Izar, using a hash-based zero-knowledge proof
+author: Barnabé Monnot (@barnabemonnot)
 discussions-to: TBD
 status: Draft
 type: Standards Track
@@ -15,7 +15,7 @@ requires: 2333, 2334, 7002, 7685, 8288, 8425, 8530
 
 At the post-quantum consensus upgrade (Izar, [EIP-8530](./eip-8530.md)), validators with `0x00` (BLS) withdrawal credentials are exited, receive no execution address, and keep their balances locked in the beacon state. Izar drops their withdrawal credentials from live state, but the last pre-Izar beacon state still commits to them.
 
-This EIP fixes `LEGACY_BLS_CREDENTIALS_ROOT`, a commitment to every `(validator_index, withdrawal_credentials)` pair with the `0x00` prefix in that state. The holder of the [EIP-2333](./eip-2333.md) seed behind a validator's BLS withdrawal key submits a hash-based zero-knowledge proof (a STARK) bound to an execution address of their choice. The proof shows that the seed derives a withdrawal key whose hash matches the validator's entry under the root. The execution layer verifies the proof against the constant root and forwards an [EIP-7685](./eip-7685.md) request. The consensus layer sets the execution address, and the existing withdrawal sweep pays out the balance.
+This EIP fixes `LEGACY_BLS_CREDENTIALS_ROOT`, a commitment to every `(validator_index, withdrawal_credentials)` pair with the `0x00` prefix in that state. The holder of the [ERC-2333](./eip-2333.md) seed behind a validator's BLS withdrawal key submits a hash-based zero-knowledge proof (a STARK) bound to an execution address of their choice. The proof shows that the seed derives a withdrawal key whose hash matches the validator's entry under the root. The execution layer verifies the proof against the constant root and forwards an [EIP-7685](./eip-7685.md) request. The consensus layer sets the execution address, and the existing withdrawal sweep pays out the balance.
 
 No balance is burned or redistributed, and no ownership claim is adjudicated. Izar needs no change.
 
@@ -23,16 +23,18 @@ No balance is burned or redistributed, and no ownership claim is adjudicated. Iz
 
 As of 2026-12-18, 8,572 mainnet validators held `0x00` credentials, totaling about 319.6k ETH. In the Izar specs:
 
-- consensus-specs [#6014](https://github.com/ethereum/consensus-specs/pull/6014) removes `withdrawal_credentials` from `Validator` and disables `BLSToExecutionChange`;
+- consensus-specs [#6014](https://github.com/ethereum/consensus-specs/commit/16d41698f890079bacc7e7f8e3b37661b4c55e67) removes `withdrawal_credentials` from `Validator` and disables `BLSToExecutionChange`;
 - [#6019](https://github.com/ethereum/consensus-specs/commit/68c2a88552dd9ecd7f7e5150cbae07d52818fc8f) makes validators without an execution address non-withdrawable, so their balances are locked rather than swept to the zero address and burned. It notes that recovery "would need the old `0x00` withdrawal credentials … from a pre-Izar state".
 
 This EIP is that recovery mechanism.
 
-`0x00` credentials are `0x00 || sha256(withdrawal_pubkey)[1:]`. A BLS signature cannot tell the owner apart from a quantum adversary who has derived the secret key from a revealed public key. A proof of knowledge of the *seed* can. EIP-2333 derives every key from the seed through one-way functions (`HKDF_mod_r` and Lamport-based child derivation), so recovering a BLS secret key reveals nothing about the seed or about any ancestor key. For every validator whose keys came from EIP-2333 tooling (`staking-deposit-cli` and compatible wallets), only the seed holder can produce the proof.
+`0x00` credentials are `0x00 || sha256(withdrawal_pubkey)[1:]`. A BLS signature cannot tell the owner apart from a quantum adversary who has derived the secret key from a revealed public key. A proof of knowledge of the *seed* can. ERC-2333 derives every key from the seed through one-way functions (`HKDF_mod_r` and Lamport-based child derivation), so recovering a BLS secret key reveals nothing about the seed or about any ancestor key. For every validator whose keys came from ERC-2333 tooling (`staking-deposit-cli` and compatible wallets), only the seed holder can produce the proof.
 
 [EIP-8425](./eip-8425.md) takes the same approach for secp256k1 accounts. This EIP reuses its proof-system conventions so that clients maintain one verifier stack.
 
 ## Specification
+
+The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174).
 
 ### Parameters
 
@@ -43,8 +45,8 @@ This EIP is that recovery mechanism.
 | `VALIDATOR_RECOVERY_REQUEST_TYPE` | TBD | EIP-7685 type; must not collide with existing types |
 | `VALIDATOR_RECOVERY_CONTRACT_ADDRESS` | TBD | Execution-layer system contract |
 | `RECOVERY_VK_HASH` | TBD | leanSTARK verification key hash of the recovery program |
-| `VALIDATOR_SEED_PROOF_GAS` | TBD | Interim backend only (EIP-8425 uses 2,000,000). Under EIP-8288 the dependency costs `LEANSTARK_VERIFICATION_GAS` (30,000) |
-| `MAX_VALIDATOR_RECOVERY_REQUESTS_PER_BLOCK` | 16 | Dequeue cap, as in EIP-7002 |
+| `VALIDATOR_SEED_PROOF_GAS` | TBD | Interim backend only (EIP-8425 uses 2,000,000). Under [EIP-8288](./eip-8288.md) the dependency costs `LEANSTARK_VERIFICATION_GAS` (30,000) |
+| `MAX_VALIDATOR_RECOVERY_REQUESTS_PER_BLOCK` | 16 | Dequeue cap, as in [EIP-7002](./eip-7002.md) |
 | `RECOVERY_DOMAIN` | `"EIP-TBD/validator-recover/v1"` | ASCII |
 
 ### Commitment
@@ -73,7 +75,7 @@ For each entry, the Merkle branch from the leaf `hash_tree_root(LegacyBLSCredent
 
 Private witness:
 
-- the EIP-2333 seed (32 to 64 bytes);
+- the ERC-2333 seed (32 to 64 bytes);
 - a derivation path of `depth` uint32 indices (1 ≤ `depth` ≤ 255);
 - the entry's position in the list and its Merkle branch.
 
@@ -91,7 +93,7 @@ intent  = RECOVERY_DOMAIN || be32(chain_id) || LEGACY_BLS_CREDENTIALS_ROOT || be
 journal = be8(validator_index) || execution_address || keccak256(intent)
 ```
 
-The path is private and unrestricted. It covers the EIP-2334 path `m/12381/3600/i/0`, setups that use the signing key `m/12381/3600/i/0/0` as the withdrawal key, and custom paths. Because the derivation starts at the seed, knowing any derived key, including an ancestor of the withdrawal key, is not enough to produce a proof.
+The path is private and unrestricted. It covers the [ERC-2334](./eip-2334.md) path `m/12381/3600/i/0`, setups that use the signing key `m/12381/3600/i/0/0` as the withdrawal key, and custom paths. Because the derivation starts at the seed, knowing any derived key, including an ancestor of the withdrawal key, is not enough to produce a proof.
 
 The credentials and the branch stay private, so the withdrawal public key is never revealed. The journal binds the validator, the destination address and the chain. A copied proof can only produce the same result.
 
@@ -172,7 +174,7 @@ leanVM is the right long-term vehicle, and this EIP should wait for it rather th
 
 Open risks:
 
-- leanVM is optimized for Poseidon-style hashing over a small field. This statement is dominated by SHA-256 (EIP-2333 Lamport derivation, credentials, SSZ branches) and one BLS12-381 scalar multiplication, which are non-native and may be expensive to prove. A cost benchmark on leanVM's general-purpose (RISC-V) target is needed before choosing it over a SHA-friendly zkVM.
+- leanVM is optimized for Poseidon-style hashing over a small field. This statement is dominated by SHA-256 (ERC-2333 Lamport derivation, credentials, SSZ branches) and one BLS12-381 scalar multiplication, which are non-native and may be expensive to prove. A cost benchmark on leanVM's general-purpose (RISC-V) target is needed before choosing it over a SHA-friendly zkVM.
 - `LEANSTARK_SCHEME` is reserved but undefined in EIP-8288, and leanVM's RISC-V and zero-knowledge support was experimental as of November 2026. The leanVM spec is expected to be stable by end of January 2027. The prover, not the verifier, is the main implementation risk.
 - The recovery proof must be zero-knowledge, because the seed and path are private. leanVM's aggregation use case does not require that, so zero-knowledge leanSTARK proofs need to be confirmed as supported.
 
@@ -186,7 +188,7 @@ EIP-8425 needs a nonce and an HMAC tag because one seed can authorize successive
 
 Because the commitment survives in the pre-Izar state, Izar can ship as specified (#6014, #6019). This EIP can activate in any later fork, once the root is computed and agreed.
 
-## Protocol complexity
+### Protocol complexity
 
 | Component | Work | Notes |
 | --- | --- | --- |
@@ -194,7 +196,7 @@ Because the commitment survives in the pre-Izar state, Izar can ship as specifie
 | Execution layer: verifier | leanSTARK through EIP-8288: one pinned verification key hash on top of the leanVM stack clients already ship | Main risk moves to the prover cost of SHA-256 and BLS12-381 inside leanVM |
 | Execution layer: queue | EIP-7002 pattern | Known design |
 | Fork constant | `LEGACY_BLS_CREDENTIALS_ROOT`, recomputed by each client team | One-off coordination |
-| Off-chain | Guest program (EIP-2333 derivation, BLS12-381 `SkToPk`, SHA-256, Merkle membership), prover tooling, published branches | Not part of client consensus code. A guest bug can be fixed with a new image ID |
+| Off-chain | Guest program (ERC-2333 derivation, BLS12-381 `SkToPk`, SHA-256, Merkle membership), prover tooling, published branches | Not part of client consensus code. A guest bug can be fixed with a new image ID |
 
 ## Backwards Compatibility
 
@@ -217,9 +219,9 @@ TBD. To cover:
 
 ## Reference Implementation
 
-TBD: the recovery program for leanVM, with an interim RISC Zero guest and host following `assets/eip-8425/zk/` for test vectors, plus a script that computes `LEGACY_BLS_CREDENTIALS_ROOT` and all branches from a beacon state.
+TBD: the recovery program for leanVM, with an interim RISC Zero guest and host following the `zk` assets of EIP-8425 for test vectors, plus a script that computes `LEGACY_BLS_CREDENTIALS_ROOT` and all branches from a beacon state.
 
-Prover cost has not been measured. Each EIP-2333 child step expands two 255-chunk Lamport keys with HKDF-SHA-256 and hashes every chunk, so it costs on the order of a thousand SHA-256 compressions. The guest also performs one BLS12-381 G1 scalar multiplication. Expect each proof to need well beyond EIP-8425's 7M guest cycles for two BIP-32 steps. Proving happens once per claimant, off-chain. Verification cost does not depend on derivation depth.
+Prover cost has not been measured. Each ERC-2333 child step expands two 255-chunk Lamport keys with HKDF-SHA-256 and hashes every chunk, so it costs on the order of a thousand SHA-256 compressions. The guest also performs one BLS12-381 G1 scalar multiplication. Expect each proof to need well beyond EIP-8425's 7M guest cycles for two BIP-32 steps. Proving happens once per claimant, off-chain. Verification cost does not depend on derivation depth.
 
 ## Security Considerations
 
@@ -229,7 +231,7 @@ If a BLS conversion path stays open after BLS is broken, an adversary can use it
 
 ### Coverage
 
-Only validators whose withdrawal key was derived from an EIP-2333 seed can be recovered, and only by a holder of that seed. Randomly generated keys, keys from other derivation schemes, and HSM keys without a seed are not covered. Whoever holds the seed, including a custodian who generated keys for a staker, can recover the funds, which matches control today.
+Only validators whose withdrawal key was derived from an ERC-2333 seed can be recovered, and only by a holder of that seed. Randomly generated keys, keys from other derivation schemes, and HSM keys without a seed are not covered. Whoever holds the seed, including a custodian who generated keys for a staker, can recover the funds, which matches control today.
 
 Validators with `0x01`/`0x02` credentials that name the zero address are also locked by #6019. They have no BLS commitment and are out of scope.
 
