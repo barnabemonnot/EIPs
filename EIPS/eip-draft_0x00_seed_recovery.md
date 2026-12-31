@@ -21,7 +21,7 @@ No balance is burned or redistributed, and no ownership claim is adjudicated. Iz
 
 ## Motivation
 
-As of 2026-12-18, 8,572 mainnet validators held `0x00` credentials, totaling about 319.6k ETH. In the Izar specs:
+As of 2026-12-31 (slot 15994176), 8,538 mainnet validators held `0x00` credentials, totaling about 318.4k ETH. In the Izar specs:
 
 - consensus-specs [#6014](https://github.com/ethereum/consensus-specs/commit/16d41698f890079bacc7e7f8e3b37661b4c55e67) removes `withdrawal_credentials` from `Validator` and disables `BLSToExecutionChange`;
 - [#6019](https://github.com/ethereum/consensus-specs/commit/68c2a88552dd9ecd7f7e5150cbae07d52818fc8f) makes validators without an execution address non-withdrawable, so their balances are locked rather than swept to the zero address and burned. It notes that recovery "would need the old `0x00` withdrawal credentials … from a pre-Izar state".
