@@ -8,14 +8,14 @@ status: Draft
 type: Standards Track
 category: Core
 created: 2026-12-31
-requires: 2333, 2334, 7002, 7685, 8288, 8425, 8530
+requires: 2333, 2334, 7002, 7685, 8141, 8288, 8530
 ---
 
 ## Abstract
 
 At the post-quantum consensus upgrade (Izar, [EIP-8530](./eip-8530.md)), validators with `0x00` (BLS) withdrawal credentials are exited, receive no execution address, and keep their balances locked in the beacon state. Izar drops their withdrawal credentials from live state, but the last pre-Izar beacon state still commits to them.
 
-This EIP fixes `LEGACY_BLS_CREDENTIALS_ROOT`, a commitment to every `(validator_index, withdrawal_credentials)` pair with the `0x00` prefix in that state. The holder of the [ERC-2333](./eip-2333.md) seed behind a validator's BLS withdrawal key submits a hash-based zero-knowledge proof (a STARK) bound to an execution address of their choice. The proof shows that the seed derives a withdrawal key whose hash matches the validator's entry under the root. The execution layer verifies the proof against the constant root and forwards an [EIP-7685](./eip-7685.md) request. The consensus layer sets the execution address, and the existing withdrawal sweep pays out the balance.
+This EIP fixes `LEGACY_BLS_CREDENTIALS_ROOT`, a commitment to every `(validator_index, withdrawal_credentials)` pair with the `0x00` prefix in that state. The holder of the [ERC-2333](./eip-2333.md) seed behind a validator's BLS withdrawal key submits a hash-based zero-knowledge proof (a STARK) bound to an execution address of their choice. The proof shows that the seed derives a withdrawal key whose hash matches the validator's entry under the root. The execution layer verifies the proof against the constant root, using leanPCS, and forwards an [EIP-7685](./eip-7685.md) request. The consensus layer sets the execution address, and the existing withdrawal sweep pays out the balance.
 
 No balance is burned or redistributed, and no ownership claim is adjudicated. Izar needs no change.
 
@@ -30,7 +30,7 @@ This EIP is that recovery mechanism.
 
 `0x00` credentials are `0x00 || sha256(withdrawal_pubkey)[1:]`. A BLS signature cannot tell the owner apart from a quantum adversary who has derived the secret key from a revealed public key. A proof of knowledge of the *seed* can. ERC-2333 derives every key from the seed through one-way functions (`HKDF_mod_r` and Lamport-based child derivation), so recovering a BLS secret key reveals nothing about the seed or about any ancestor key. For every validator whose keys came from ERC-2333 tooling (`staking-deposit-cli` and compatible wallets), only the seed holder can produce the proof.
 
-[EIP-8425](./eip-8425.md) takes the same approach for secp256k1 accounts. This EIP reuses its proof-system conventions so that clients maintain one verifier stack.
+[EIP-8425](./eip-8425.md) takes the same approach for secp256k1 accounts, with an interim RISC Zero verifier. This EIP targets leanPCS instead (see [Rationale](#verifier-leanpcs)).
 
 ## Specification
 
@@ -44,8 +44,8 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 | `LEGACY_BLS_CREDENTIALS_DEPTH` | TBD | Merkle depth of the committed list |
 | `VALIDATOR_RECOVERY_REQUEST_TYPE` | TBD | EIP-7685 type; must not collide with existing types |
 | `VALIDATOR_RECOVERY_CONTRACT_ADDRESS` | TBD | Execution-layer system contract |
-| `RECOVERY_VK_HASH` | TBD | leanSTARK verification key hash of the recovery program |
-| `VALIDATOR_SEED_PROOF_GAS` | TBD | Interim backend only (EIP-8425 uses 2,000,000). Under [EIP-8288](./eip-8288.md) the dependency costs `LEANSTARK_VERIFICATION_GAS` (30,000) |
+| `RECOVERY_PIOP_ID` | TBD (60 bytes) | Address of the recovery PIOP contract (20 bytes), then the commitment to the recovery circuit (40 bytes) |
+| `LEANPCS_VERIFIER` | TBD | Protocol verifier defined by leanPCS |
 | `MAX_VALIDATOR_RECOVERY_REQUESTS_PER_BLOCK` | 16 | Dequeue cap, as in [EIP-7002](./eip-7002.md) |
 | `RECOVERY_DOMAIN` | `"EIP-TBD/validator-recover/v1"` | ASCII |
 
@@ -81,12 +81,12 @@ Private witness:
 
 Public inputs: `validator_index`, `execution_address`, `chain_id`.
 
-The guest program:
+The recovery circuit:
 
 1. computes `sk = derive_master_SK(seed)`, then `sk = derive_child_SK(sk, index)` along the path;
 2. computes `pk = SkToPk(sk)` (compressed BLS12-381 G1) and `credentials = 0x00 || sha256(pk)[1:]`;
 3. checks that `LegacyBLSCredential(validator_index, credentials)` is in `LEGACY_BLS_CREDENTIALS_ROOT` at the given position, using the branch;
-4. outputs the journal.
+4. computes the journal below and exposes it as the only public value.
 
 ```text
 intent  = RECOVERY_DOMAIN || be32(chain_id) || LEGACY_BLS_CREDENTIALS_ROOT || be8(validator_index) || execution_address
@@ -99,18 +99,37 @@ The credentials and the branch stay private, so the withdrawal public key is nev
 
 ### Proof system
 
-The target verifier is leanSTARK, the hash-based proof system of leanVM, consumed through the `LEANSTARK_SCHEME` dependency of [EIP-8288](./eip-8288.md). The recovery program is identified by a pinned verification key hash (`RECOVERY_VK_HASH`, TBD). A `VALIDATOR_RECOVERY_CONTRACT_ADDRESS` call requires a verified `(LEANSTARK_SCHEME, keccak256(journal), RECOVERY_VK_HASH)` dependency in the same transaction, in place of verifying an inline proof.
+The proof is a STARK verified through leanPCS, a draft EIP that has no number yet. leanPCS splits the verification of a STARK in two:
 
-Until leanSTARK's dependency encoding is specified, this draft uses EIP-8425's interim backend (a RISC Zero succinct STARK, Poseidon2 over Baby Bear, pinned image ID) for prototyping and test vectors only. This EIP SHOULD NOT activate on the interim backend. See [Rationale](#verifier-leanvm-as-the-vehicle).
+- a **PIOP contract** runs the light part (the polynomial interactive oracle proof) in the EVM and derives the polynomial commitment openings that must hold;
+- the block's recursive STARK ([EIP-8288](./eip-8288.md)) proves these openings for all transactions at once.
+
+The transaction carries the proof in an [EIP-8141](./eip-8141.md) proof frame that targets `LEANPCS_VERIFIER`. The frame's claim is:
+
+```text
+key   = RECOVERY_PIOP_ID                                                   (60 bytes)
+msg   = journal                                                            (60 bytes)
+claim = len(key) (1 byte) || len(msg) (1 byte) || key || msg               (122 bytes)
+```
+
+The recovery PIOP contract:
+
+- MUST accept only a proof that the [statement](#proof-statement) holds for `journal`, under the circuit committed to in `RECOVERY_PIOP_ID`;
+- MUST absorb the whole claim into its transcript before it draws any challenge;
+- MUST have code that cannot change.
+
+The proof MUST be zero-knowledge. The leanPCS openings are not zero-knowledge by themselves, so the prover MUST mask every committed polynomial that holds witness data with fresh random entries, as leanPCS specifies for zero-knowledge applications.
 
 ### Execution layer
 
-A system contract at `VALIDATOR_RECOVERY_CONTRACT_ADDRESS` follows the EIP-7002 queue pattern.
+A system contract at `VALIDATOR_RECOVERY_CONTRACT_ADDRESS` follows the EIP-7002 queue pattern. Its code contains `LEGACY_BLS_CREDENTIALS_ROOT` and `RECOVERY_PIOP_ID`.
 
-- **Input:** `be8(validator_index) || execution_address (20) || proof`.
-- **Verification:** the client rebuilds the journal from the input, `chain_id` and `LEGACY_BLS_CREDENTIALS_ROOT`, then checks the matching leanSTARK dependency (or, on the interim backend, verifies the inline proof for `VALIDATOR_SEED_PROOF_GAS`). It reverts on failure, and otherwise enqueues `be8(validator_index) || execution_address` (28 bytes).
-- **Fees:** the EIP-7002 excess-fee mechanism applies in addition to the verification charge.
+- **Input:** `be8(validator_index) || execution_address` (28 bytes).
+- **Verification:** the contract rebuilds `journal` from the input, `CHAINID` and `LEGACY_BLS_CREDENTIALS_ROOT`, writes `claim` to memory and executes `HASCLAIM` with `LEANPCS_VERIFIER` as the verifier. It reverts if the result is `0`, and otherwise enqueues the 28-byte input.
+- **Fees:** the EIP-7002 excess-fee mechanism applies. The proof itself is paid for by the gas of its proof frame.
 - **Dequeue:** at the end of each block, up to `MAX_VALIDATOR_RECOVERY_REQUESTS_PER_BLOCK` requests are dequeued into the block's EIP-7685 requests under `VALIDATOR_RECOVERY_REQUEST_TYPE`.
+
+A recovery transaction therefore has a proof frame for the claim, followed by a frame that calls the system contract. The claim does not depend on the transaction that carries it, so anyone can submit and pay for a finished proof.
 
 The execution layer needs no beacon state. All membership checks happen inside the proof, against a constant.
 
@@ -153,7 +172,7 @@ Izar leaves three commitments to `0x00` credentials:
 - **`genesis_validators_root`.** It covers only the ~21k genesis validators.
 - **Deposit records.** Unsafe. The deposit contract does not check signatures, and the consensus layer treats deposits to an existing pubkey as top-ups that ignore their credentials. Anyone can therefore create a deposit record pairing a victim's pubkey with their own credentials. Ruling this out means proving a deposit was the *first* one processed for that pubkey, which the records alone cannot show.
 
-A dedicated root over the 0x00 subset is chosen over proving directly into the pre-Izar state root. The branches are shorter, the guest is simpler, and the constant can be audited on its own.
+A dedicated root over the 0x00 subset is chosen over proving directly into the pre-Izar state root. The branches are shorter, the circuit is simpler, and the constant can be audited on its own.
 
 ### Seed as the witness
 
@@ -161,24 +180,28 @@ A proof of the withdrawal public key works only if that key was never revealed. 
 
 ### Verification on the execution layer
 
-The execution layer already needs a STARK verifier for EIP-8425, and it has gas metering and fees to pay for ~220 KB proofs. Putting the verifier on the consensus layer would add its first STARK verifier and large beacon-block operations for a few thousand validators. The EIP-7002 queue is an audited way to forward authenticated execution-layer intents to the consensus layer. With the commitment fixed as a constant, the execution layer can check everything without beacon state.
+leanPCS gives the execution layer a STARK verifier, with gas metering and fees to pay for proofs. Putting the verifier on the consensus layer would add its first STARK verifier for a few thousand validators. The EIP-7002 queue is an audited way to forward authenticated execution-layer intents to the consensus layer. With the commitment fixed as a constant, the execution layer can check everything without beacon state.
 
-### Verifier: leanVM as the vehicle
+### Verifier: leanPCS
 
-leanVM is the right long-term vehicle, and this EIP should wait for it rather than ship its own verifier:
+EIP-8288 was designed to aggregate whole STARKs for a general-purpose instruction set (`LEANSTARK_SCHEME`). That scheme remains reserved, and leanVM no longer develops the RISC-V machine it relied on. leanVM itself is a minimal machine for aggregation. It is not zero-knowledge, so it cannot prove a statement about a private seed directly. leanPCS is its intended replacement for STARKs from users, and it fits this EIP:
 
-- **Clients ship it anyway.** leanVM releases carry the leanXMSS and leanSPHINCS implementations used by Hegotá devnets ([EIP-8483](./eip-8483.md)) and by PQ consensus. Reusing leanSTARK adds a program, not a new consensus-critical proof system. A RISC Zero verifier would be a second, unrelated stack kept only for a few thousand validators.
-- **Cheaper and FOCIL-compatible.** Under EIP-8288, a leanSTARK dependency is aggregated into the block's recursive proof and costs 30,000 gas, against about 2,000,000 gas and ~220 KB of calldata for an inline proof.
-- **No urgency.** Locked balances are not at risk while they stay locked, so recovery can activate whenever leanVM is ready. EIP-8425 needs an interim backend because it must be usable at an emergency activation. This EIP does not.
-- **Upgradable.** Fixing a bug in the recovery program, or a leanVM version change (leanVM releases have broken compatibility between versions), means publishing a new `RECOVERY_VK_HASH` in a later fork.
+- **No new verifier.** This EIP adds a contract and a circuit, not a consensus-critical proof system. A RISC Zero verifier would be a separate stack kept only for a few thousand validators.
+- **Zero-knowledge.** An application obtains it by masking its committed data, without a change to leanPCS.
+- **Cheap.** As of December 2026, the leanPCS draft reports about 25,000 gas for a zero-knowledge Merkle membership proof, and between 38,000 and 59,000 gas for a proof that verifies a leanVM proof. An inline proof on EIP-8425's interim verifier costs about 2,000,000 gas and ~220 KB of calldata.
+- **Conservative hashes.** leanPCS and leanVM work over binary fields and rely on Keccak-f, not on an arithmetization-friendly hash.
+- **Upgradable.** Fixing a bug in the recovery circuit or its PIOP contract means setting a new `RECOVERY_PIOP_ID` in a later fork.
+
+Locked balances are not at risk while they stay locked, so recovery can wait until leanPCS is ready. EIP-8425 needs an interim verifier because it must be usable at an emergency activation. This EIP does not.
 
 Open risks:
 
-- leanVM is optimized for Poseidon-style hashing over a small field. This statement is dominated by SHA-256 (ERC-2333 Lamport derivation, credentials, SSZ branches) and one BLS12-381 scalar multiplication, which are non-native and may be expensive to prove. A cost benchmark on leanVM's general-purpose (RISC-V) target is needed before choosing it over a SHA-friendly zkVM.
-- `LEANSTARK_SCHEME` is reserved but undefined in EIP-8288, and leanVM's RISC-V and zero-knowledge support was experimental as of November 2026. The leanVM spec is expected to be stable by end of January 2027. The prover, not the verifier, is the main implementation risk.
-- The recovery proof must be zero-knowledge, because the seed and path are private. leanVM's aggregation use case does not require that, so zero-knowledge leanSTARK proofs need to be confirmed as supported.
+- **Dependencies.** leanPCS is an early draft. It also depends on a binary-field multiplication opcode (`MULFIELD`), a Keccak-f permutation opcode (`KECCAKF1600`), and changes to EIP-8288. This EIP cannot activate before them.
+- **Prover cost.** The statement combines thousands of SHA-256 compressions with one BLS12-381 scalar multiplication. SHA-256 is mostly bitwise and suits binary fields, except for its modular additions. BLS12-381 arithmetic is over a large prime field, and is likely to be expensive in a binary-field circuit. No benchmark of this statement exists yet.
+- **Derivation depth.** A circuit has a fixed size, so supporting private paths of up to 255 steps would make every proof pay for 255 steps. A lower maximum, or a few circuits for different maximum depths, would be cheaper. Separate circuits would reveal which range the depth falls in. The bound is left open until the circuit is benchmarked.
+- **A dedicated circuit.** leanPCS does not provide a general-purpose machine, so the statement needs its own circuit and PIOP contract. Both must be audited.
 
-If leanVM cannot prove this statement at an acceptable cost, the fallback is to verify a SHA-friendly zkVM proof inside leanVM (recursion), so clients still verify only leanSTARK.
+If a dedicated circuit is too expensive, the alternative is recursion. The claimant proves the statement with a zero-knowledge prover suited to SHA-256 and BLS12-381, then proves in leanVM that this first proof is valid, and submits the leanVM proof through leanPCS. The first proof already hides the seed, so the leanVM proof does not need to be zero-knowledge. The rest of this EIP stays the same, except for `RECOVERY_PIOP_ID`.
 
 ### No nonce or tag
 
@@ -193,10 +216,11 @@ Because the commitment survives in the pre-Izar state, Izar can ship as specifie
 | Component | Work | Notes |
 | --- | --- | --- |
 | Consensus layer | One request type, a ~15-line processing function | No new state, no signature or Merkle checks |
-| Execution layer: verifier | leanSTARK through EIP-8288: one pinned verification key hash on top of the leanVM stack clients already ship | Main risk moves to the prover cost of SHA-256 and BLS12-381 inside leanVM |
-| Execution layer: queue | EIP-7002 pattern | Known design |
+| Execution layer: verifier | None beyond leanPCS: one pinned `RECOVERY_PIOP_ID` | Depends on leanPCS and its opcodes |
+| Execution layer: queue | [EIP-7002](./eip-7002.md) pattern, with one `HASCLAIM` check | Known design |
 | Fork constant | `LEGACY_BLS_CREDENTIALS_ROOT`, recomputed by each client team | One-off coordination |
-| Off-chain | Guest program (ERC-2333 derivation, BLS12-381 `SkToPk`, SHA-256, Merkle membership), prover tooling, published branches | Not part of client consensus code. A guest bug can be fixed with a new image ID |
+| Contract and circuit | Recovery circuit (ERC-2333 derivation, BLS12-381 `SkToPk`, SHA-256, Merkle membership) and its PIOP contract | Not part of client code, but a bug could let an attacker redirect locked balances. The main risk is prover cost |
+| Off-chain | Prover tooling, published branches | |
 
 ## Backwards Compatibility
 
@@ -210,6 +234,8 @@ TBD. To cover:
 - the standard `m/12381/3600/i/0` path from 32- and 64-byte seeds;
 - the withdrawal key equal to the signing key path, and a custom path;
 - a wrong seed, a wrong index, a wrong branch, or a mismatched address;
+- a call without a matching claim, a claim under another `RECOVERY_PIOP_ID`, or a claim for another chain;
+- a proof submitted by a third party, and the same proof submitted twice;
 - a validator that has already recovered;
 - a non-BLS validator index;
 - several validators sharing a withdrawal key;
@@ -219,9 +245,9 @@ TBD. To cover:
 
 ## Reference Implementation
 
-TBD: the recovery program for leanVM, with an interim RISC Zero guest and host following the `zk` assets of EIP-8425 for test vectors, plus a script that computes `LEGACY_BLS_CREDENTIALS_ROOT` and all branches from a beacon state.
+TBD: the recovery circuit, its PIOP contract and a prover for leanPCS, plus a script that computes `LEGACY_BLS_CREDENTIALS_ROOT` and all branches from a beacon state. The RISC Zero guest in the `zk` assets of EIP-8425 can serve as a starting point to prototype the statement and produce test vectors.
 
-Prover cost has not been measured. Each ERC-2333 child step expands two 255-chunk Lamport keys with HKDF-SHA-256 and hashes every chunk, so it costs on the order of a thousand SHA-256 compressions. The guest also performs one BLS12-381 G1 scalar multiplication. Expect each proof to need well beyond EIP-8425's 7M guest cycles for two BIP-32 steps. Proving happens once per claimant, off-chain. Verification cost does not depend on derivation depth.
+Prover cost has not been measured. Each ERC-2333 child step expands two 255-chunk Lamport keys with HKDF-SHA-256, hashes every chunk and compresses the result, which takes about two to three thousand SHA-256 compressions. The standard withdrawal path has four such steps. The circuit also performs one BLS12-381 G1 scalar multiplication. Proving happens once per claimant, off-chain.
 
 ## Security Considerations
 
@@ -241,13 +267,16 @@ A wrong `LEGACY_BLS_CREDENTIALS_ROOT` would lock out legitimate owners. It canno
 
 ### Seed exposure during proving
 
-The prover must load the seed, which exposes every key derived from it to the prover host. Provers should run offline, and the seed must stay out of logs, crash dumps and backups. Delegated proving services must not receive the seed.
+The prover must load the seed, which exposes every key derived from it to the prover host. Provers should run offline, and the seed must stay out of logs, crash dumps and backups. Delegated proving services must not receive the seed, or the unmasked data committed to in the proof. The claim does not depend on a transaction, so a claimant can complete the whole proof offline, including the proof of its openings, and move only the result to an online machine.
+
+The proof is public forever, so its masking must be correct. Values opened through leanPCS are visible to everyone, and a proof with missing or reused randomness could leak information about the seed.
 
 ### Cryptographic assumptions
 
 Soundness rests on:
 
-- leanSTARK (or, on the interim backend, the conjectured ~97-bit FRI profile inherited from EIP-8425); quantum knowledge-soundness is still open;
+- leanPCS, which targets 160-bit security, and the leanVM aggregation behind it, which targets 128-bit security (about 64 bits against quantum adversaries, with the proof still in progress);
+- the soundness of the recovery circuit and its PIOP contract;
 - SHA-256, including the 248-bit truncated credential hash;
 - the one-wayness of HKDF-SHA-256.
 
@@ -255,7 +284,7 @@ A 24-word mnemonic has 256 bits of entropy, about 128 bits against Grover search
 
 ### Denial of service
 
-Verification is paid in execution gas, requests are fee-limited and capped per block, and consensus-layer processing is constant-time.
+Verification is paid for in gas, requests are fee-limited and capped per block, and consensus-layer processing is constant-time.
 
 ## Copyright
 
